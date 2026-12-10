@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
 const campaignDir = resolve('public/navidad');
@@ -36,4 +37,26 @@ describe('Christmas campaign document', () => {
     expect(shipped.sort()).toEqual(referenced.sort());
   });
 
+  it('leaves pages without the campaign markup alone if the script is loaded', () => {
+    const document = { querySelector: () => null };
+    expect(() => runInNewContext(readCampaign('campaign.js'), { document })).not.toThrow();
+  });
+
+  it('keeps progress finite when a short video has zero playable duration', () => {
+    const listeners: Record<string, () => void> = {};
+    const values: string[] = [];
+    const nodes = [0, 100].map((top, index) => ({ dataset: { time: index ? 'end' : '0' }, getBoundingClientRect: () => ({ top }) }));
+    const journey = { querySelectorAll: () => nodes, toggleAttribute: () => {} };
+    const video = { duration: 1 / 24, readyState: 2, seeking: false, currentTime: 0, dataset: { src: '/video' }, addEventListener: (name: string, handler: () => void) => { listeners[name] = handler; } };
+    const photo = { style: { setProperty: () => {} } };
+    const ring = { children: [photo], childElementCount: 1, style: { setProperty: () => {} } };
+    const track = { id: 'photos', querySelector: () => ring, scrollWidth: 100, clientWidth: 100, scrollLeft: 0, toggleAttribute: () => {}, addEventListener: () => {} };
+    const dots = { children: [], childElementCount: 0, dataset: { positionLabel: 'Photo' }, replaceChildren: () => {} };
+    const controls = { hidden: true };
+    const elements: Record<string, unknown> = { '#visita': journey, '#recorrido': video, '#fotos-carrusel': track, '#puntos-fotos': dots, '#controles-fotos': controls };
+    const document = { querySelector: (selector: string) => elements[selector], documentElement: { style: { setProperty: (_: string, value: string) => values.push(String(value)) } }, createElement: () => ({ setAttribute: () => {}, addEventListener: () => {} }) };
+    runInNewContext(readCampaign('campaign.js'), { document, matchMedia: () => ({ matches: false, addEventListener: () => {} }), CSS: { supports: () => true }, addEventListener: () => {}, requestAnimationFrame: (fn: () => void) => fn(), scrollY: 0 });
+    listeners.loadeddata();
+    expect(values).toEqual(['0']);
+  });
 });
