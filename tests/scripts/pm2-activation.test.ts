@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 const scriptPath = resolve(process.cwd(), 'ops/scripts/activate-pm2-release.sh');
 const releaseSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const rollbackSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const node24Manifest = '{"engines":{"node":"24.x"}}';
 const temporaryDirectories: string[] = [];
 
 type CandidateOptions = {
@@ -35,6 +36,7 @@ type CandidateOptions = {
   procCwd?: string;
   procExe?: string;
   rollbackHealthStatus?: string;
+  rollbackManifest?: string;
   curlExit?: string;
   rollbackLinkRestoreFails?: boolean;
   rollbackPids?: string;
@@ -94,11 +96,25 @@ function runCandidate(options: CandidateOptions = {}) {
   mkdirSync(poison);
   mkdirSync(bin);
   mkdirSync(pm2Home);
+  const rollbackPm2 = `
+    if [ "$2" = start ] && [ "\${ROLLBACK_START_FAIL-}" = 1 ]; then exit 86; fi
+    if [ "$2" = start ] && [ "\${CURRENT_LINK_DRIFT-}" = 1 ]; then /usr/bin/ln -sfnT "$EXPECTED_CURRENT_RELEASE" "$CURRENT_LINK"; fi
+    if [ "$2" = pid ]; then
+      calls=0; [ ! -f "$ROLLBACK_PID_CALLS" ] || calls=$(cat "$ROLLBACK_PID_CALLS")
+      calls=$((calls + 1)); printf '%s' "$calls" > "$ROLLBACK_PID_CALLS"
+      printf '%s\\n' "$(printf '%s' "$ROLLBACK_PIDS" | cut -d, -f "$calls")"
+    fi
+  `;
   command(runtime, 'node24', `
     if [ "$1" = '--version' ]; then printf '%s\\n' "$NODE_REPORTED_VERSION"; exit 0; fi
+    if [ "$1" = '-e' ]; then exec ${JSON.stringify(process.execPath)} "$@"; fi
     if [ "$1" != "$PM2_CLI" ]; then exit 97; fi
     if [ "$2" = '--version' ]; then printf '%s\\n' "$PM2_REPORTED_VERSION"; exit 0; fi
     printf '%s|%s|%s\\n' "$PM2_NODE_BIN" "$PM2_CWD" "$2" >> "$PM2_CALLS"
+    if [ "$PM2_CWD" = "$TARGET_OLD_RELEASE" ]; then
+      ${rollbackPm2}
+      exit 0
+    fi
     if [ "$2" = describe ]; then
       case "\${PRESTART_DESCRIBE_FAILURE-}" in
         absent) printf "%s\\n" "[PM2][WARN] botanica-ob doesn't exist" >&2; exit 44 ;;
@@ -128,13 +144,7 @@ function runCandidate(options: CandidateOptions = {}) {
     if [ "$1" != "$NODE20_PM2_CLI" ]; then exit 97; fi
     if [ "$2" = '--version' ]; then printf '%s\\n' "$NODE20_PM2_REPORTED_VERSION"; exit 0; fi
     printf '%s|%s|%s\\n' "$PM2_NODE_BIN" "$PM2_CWD" "$2" >> "$NODE20_PM2_CALLS"
-    if [ "$2" = start ] && [ "\${ROLLBACK_START_FAIL-}" = 1 ]; then exit 86; fi
-    if [ "$2" = start ] && [ "\${CURRENT_LINK_DRIFT-}" = 1 ]; then /usr/bin/ln -sfnT "$EXPECTED_CURRENT_RELEASE" "$CURRENT_LINK"; fi
-    if [ "$2" = pid ]; then
-      calls=0; [ ! -f "$NODE20_PID_CALLS" ] || calls=$(cat "$NODE20_PID_CALLS")
-      calls=$((calls + 1)); printf '%s' "$calls" > "$NODE20_PID_CALLS"
-      printf '%s\\n' "$(printf '%s' "$ROLLBACK_PIDS" | cut -d, -f "$calls")"
-    fi
+    ${rollbackPm2}
   `);
   writeFileSync(node20Pm2Cli, '// Node 20 PM2 CLI fixture\n');
   chmodSync(node20Pm2Cli, 0o444);
@@ -206,6 +216,7 @@ function runCandidate(options: CandidateOptions = {}) {
   const rollbackEcosystem = join(rollbackDir, 'ops', 'pm2', 'ecosystem.config.cjs');
   writeFileSync(ecosystem, 'module.exports = {};\n');
   writeFileSync(rollbackEcosystem, 'module.exports = {};\n');
+  writeFileSync(join(rollbackDir, 'package.json'), options.rollbackManifest ?? '{"engines":{"node":">=20.19.0"}}', { mode: 0o444 });
   if (options.packageSymlink) {
     const packageDirectory = join(releaseDir, 'node_modules');
     mkdirSync(packageDirectory);
@@ -244,10 +255,10 @@ function runCandidate(options: CandidateOptions = {}) {
       ROLLBACK_START_FAIL: options.rollbackStartFails ? '1' : '', ROLLBACK_LINK_RESTORE_FAIL: options.rollbackLinkRestoreFails ? '1' : '',
       CURRENT_LINK_DRIFT: options.currentLinkDrift ? '1' : '', CURRENT_LINK: join(appRoot, 'current'), EXPECTED_CURRENT_RELEASE: releaseDir,
       RECOVERY_CURRENT_LINK_DRIFT: options.recoveryCurrentLinkDrift ? '1' : '', TARGET_OLD_RELEASE: rollbackDir,
-      ROLLBACK_PIDS: options.rollbackPids ?? '5252,5252', PID_CALLS: pidCalls, NODE20_PID_CALLS: node20PidCalls,
+      ROLLBACK_PIDS: options.rollbackPids ?? '5252,5252', PID_CALLS: pidCalls, ROLLBACK_PID_CALLS: node20PidCalls,
       MV_CALLS: mvCalls, POISON_CALLS: poisonCalls, CANDIDATE_PROC_CWD: options.procCwd ?? releaseDir,
       CANDIDATE_PROC_EXE: options.procExe ?? node24, ROLLBACK_PROC_CWD: options.rollbackProcCwd ?? rollbackDir,
-      ROLLBACK_PROC_EXE: options.rollbackProcExe ?? node20, RUNUSER_CALLS: runuserCalls,
+      ROLLBACK_PROC_EXE: options.rollbackProcExe ?? (options.rollbackManifest === node24Manifest ? node24 : node20), RUNUSER_CALLS: runuserCalls,
       SECRETS_FILE: options.secretsUnavailable ? join(root, 'unavailable-secrets.env') : secrets,
       HEALTH_TIMEOUT_SECONDS: options.healthTimeout ?? (options.rollbackHealthStatus ? '0' : undefined),
       CURL_STATUS: options.rollbackHealthStatus ?? '200', CURL_EXIT: options.curlExit ?? '0',
@@ -358,6 +369,57 @@ describe('PM2 release activation script', () => {
     for (const call of attempt.node20Pm2Calls()) expect(call.split('|').slice(0, 2)).toEqual([attempt.node20, attempt.rollbackDir]);
   });
 
+  it('restores a Node 24 release automatically after a failed candidate start', () => {
+    const attempt = runCandidate({ candidateStartFails: true, rollbackManifest: node24Manifest });
+
+    expect(attempt.result.status, attempt.result.stderr).toBe(42);
+    expect(attempt.result.stdout).toBe('');
+    expect(attempt.result.stderr).toBe('activation=failed; rollback=passed\n');
+    expect(attempt.currentTarget()).toBe(attempt.rollbackDir);
+    expect(attempt.node20Pm2Calls()).toEqual([]);
+    expect(attempt.pm2Calls()).toEqual([
+      ...['describe', 'delete', 'start', 'delete'].map((action) => `${attempt.node24}|${attempt.releaseDir}|${action}`),
+      ...['start', 'pid', 'pid'].map((action) => `${attempt.node24}|${attempt.rollbackDir}|${action}`),
+    ]);
+  });
+
+  it('starts and proves a Node 24 rollback after a successful activation', () => {
+    const attempt = runCandidate({ rollbackMode: true, rollbackManifest: node24Manifest });
+
+    expect(attempt.result.status, attempt.result.stderr).toBe(0);
+    expect(attempt.result.stdout).toBe('');
+    expect(attempt.result.stderr).toMatch(/^rollback=passed [^\n]+\n$/);
+    expectRollbackReceipt(attempt.result.stderr, 'passed', 0);
+    expect(attempt.currentTarget()).toBe(attempt.rollbackDir);
+    expect(attempt.node20Pm2Calls()).toEqual([]);
+    expect(attempt.pm2Calls()).toEqual([
+      `${attempt.node24}|${attempt.releaseDir}|delete`,
+      ...['start', 'pid', 'pid'].map((action) => `${attempt.node24}|${attempt.rollbackDir}|${action}`),
+    ]);
+  });
+
+  it('reports the Node 24 start gate when automatic recovery cannot start that release', () => {
+    const attempt = runCandidate({ candidateStartFails: true, rollbackStartFails: true, rollbackManifest: node24Manifest });
+
+    expect(attempt.result.status, attempt.result.stderr).toBe(42);
+    expect(attempt.result.stdout).toBe('');
+    expect(attempt.result.stderr).toBe('recovery_failed_check=node24_start\nactivation=failed; rollback=failed\n');
+    expect(attempt.currentTarget()).toBe(attempt.rollbackDir);
+    expect(attempt.node20Pm2Calls()).toEqual([]);
+  });
+
+  it.each(['{"engines":{"node":">=20"}}', '{"engines":{}}', 'invalid-json'])('rejects unknown rollback runtime metadata before mutation (%s)', (rollbackManifest) => {
+    const attempt = runCandidate({ rollbackManifest });
+
+    expect(attempt.result.status, attempt.result.stderr).toBe(1);
+    expect(attempt.result.stdout).toBe('');
+    expect(attempt.result.stderr).toBe('Rollback release has no supported Node runtime declaration.\n');
+    expect(attempt.currentTarget()).toBe(attempt.rollbackDir);
+    expect(attempt.mvCalls()).toEqual([]);
+    expect(attempt.pm2Calls()).toEqual([]);
+    expect(attempt.node20Pm2Calls()).toEqual([]);
+  });
+
   it('does not report rollback success if current drifts while the target release starts', () => {
     const attempt = runCandidate({ rollbackMode: true, currentLinkDrift: true });
 
@@ -455,7 +517,7 @@ describe('PM2 release activation script', () => {
     expect(source).toContain('mv -Tf "$current_tmp" "$CURRENT_LINK"');
     expect(source).toContain('run_node24_pm2 "$RELEASE_DIR" delete "$PM2_APP"');
     expect(source).toContain('mv -Tf "$restore_tmp" "$CURRENT_LINK"');
-    expect(source).toContain('run_node20_pm2 "$ROLLBACK_DIR" start "$ROLLBACK_DIR/ops/pm2/ecosystem.config.cjs"');
+    expect(source).toContain('run_rollback_pm2 start "$ROLLBACK_DIR/ops/pm2/ecosystem.config.cjs"');
 
   });
 

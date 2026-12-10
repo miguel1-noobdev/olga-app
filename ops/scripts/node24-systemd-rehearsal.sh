@@ -47,6 +47,7 @@ recovery_output_failure() {
           if ($0 == "recovery_failed_check=node24_delete") label_code = "recovery_node24_delete_failed"
           if ($0 == "recovery_failed_check=link_restore") label_code = "recovery_link_restore_failed"
           if ($0 == "recovery_failed_check=node20_start") label_code = "recovery_node20_start_failed"
+          if ($0 == "recovery_failed_check=node24_start") label_code = "recovery_node24_start_failed"
           if ($0 == "recovery_failed_check=health") label_code = "recovery_health_failed"
           if ($0 == "recovery_failed_check=process_identity") label_code = "recovery_process_identity_failed"
         }
