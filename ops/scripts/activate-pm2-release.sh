@@ -108,10 +108,26 @@ load_runtime() {
   [[ "$NODE24_VERSION" =~ ^v24\.[0-9]+\.[0-9]+$ && "$NODE20_VERSION" =~ ^v20\.[0-9]+\.[0-9]+$ && "$NODE24_PM2_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$NODE20_PM2_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Node runtime versions are invalid.'
   [[ "$("$NODE24_BIN" --version 2>/dev/null)" == "$NODE24_VERSION" ]] || die 'Node 24 runtime version drift.'
   [[ "$("$NODE20_BIN" --version 2>/dev/null)" == "$NODE20_VERSION" ]] || die 'Node 20 runtime version drift.'
+  select_rollback_runtime
   pm2_uid="$(id -u "$PM2_RUN_AS" 2>/dev/null)" || die 'Configured PM2 account is unavailable.'
   [[ "$pm2_uid" =~ ^[0-9]+$ && -d "$PM2_HOME" && "$(stat -c '%u' "$PM2_HOME" 2>/dev/null)" == "$pm2_uid" ]] || die 'Configured PM2 home is invalid.'
   [[ "$(run_node24_pm2 "$RELEASE_DIR" --version 2>/dev/null)" == "$NODE24_PM2_VERSION" ]] || die 'Node 24 PM2 version drift.'
   [[ "$(run_node20_pm2 "$ROLLBACK_DIR" --version 2>/dev/null)" == "$NODE20_PM2_VERSION" ]] || die 'Node 20 PM2 version drift.'
+}
+
+select_rollback_runtime() {
+  local manifest="$ROLLBACK_DIR/package.json" runtime
+  [[ -f "$manifest" && ! -L "$manifest" ]] || die 'Rollback release has no supported Node runtime declaration.'
+  runtime="$(/usr/bin/env -i "$NODE24_BIN" -e '
+    const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    const engine = manifest?.engines?.node;
+    if (engine === "24.x") process.stdout.write("24");
+    if (engine === ">=20.19.0") process.stdout.write("20");
+  ' "$manifest" 2>/dev/null)" || die 'Rollback release has no supported Node runtime declaration.'
+  case "$runtime" in
+    20|24) readonly ROLLBACK_RUNTIME="$runtime" ;;
+    *) die 'Rollback release has no supported Node runtime declaration.' ;;
+  esac
 }
 
 run_node24_pm2() {
@@ -138,6 +154,14 @@ run_node20_pm2() {
   wait "$active_pm2_pid" || status=$?
   active_pm2_pid=""
   return "$status"
+}
+
+run_rollback_pm2() {
+  if [[ "$ROLLBACK_RUNTIME" == 24 ]]; then
+    run_node24_pm2 "$ROLLBACK_DIR" "$@"
+  else
+    run_node20_pm2 "$ROLLBACK_DIR" "$@"
+  fi
 }
 
 describe_prestart_app() {
@@ -259,10 +283,10 @@ run_post_success_rollback() {
   ln -s "$ROLLBACK_DIR" "$current_tmp"
   mv -Tf "$current_tmp" "$CURRENT_LINK"
   current_resolves_to "$ROLLBACK_DIR" || die 'Current release did not switch to the requested rollback target.'
-  run_node20_pm2 "$ROLLBACK_DIR" start "$ROLLBACK_DIR/ops/pm2/ecosystem.config.cjs" --only "$PM2_APP" --update-env >/dev/null 2>&1
+  run_rollback_pm2 start "$ROLLBACK_DIR/ops/pm2/ecosystem.config.cjs" --only "$PM2_APP" --update-env >/dev/null 2>&1
   current_resolves_to "$ROLLBACK_DIR" || die 'Current release changed during rollback.'
   wait_for_health || die 'Post-success rollback health check failed.'
-  verify_node_process 20 "$ROLLBACK_DIR" || die 'Post-success rollback process identity is not stable.'
+  verify_node_process "$ROLLBACK_RUNTIME" "$ROLLBACK_DIR" || die 'Post-success rollback process identity is not stable.'
   current_resolves_to "$ROLLBACK_DIR" || die 'Current release changed during rollback.'
   rm -f "$current_tmp"
   write_post_success_rollback_receipt passed 0 ''
@@ -270,7 +294,7 @@ run_post_success_rollback() {
 }
 
 rollback() {
-  local status=$? recovery=passed rollback_pid stable_pid first_failure="" health_failed=false identity=true
+  local status=$? recovery=passed first_failure="" health_failed=false identity=true
   trap - EXIT TERM INT
   set +e
 
@@ -282,15 +306,10 @@ rollback() {
       recovery=failed
       first_failure="${first_failure:-link_restore}"
     fi
-    run_node20_pm2 "$ROLLBACK_DIR" start "$ROLLBACK_DIR/ops/pm2/ecosystem.config.cjs" --only "$PM2_APP" --update-env \
-      >/dev/null 2>&1 || { recovery=failed; first_failure="${first_failure:-node20_start}"; }
+    run_rollback_pm2 start "$ROLLBACK_DIR/ops/pm2/ecosystem.config.cjs" --only "$PM2_APP" --update-env \
+      >/dev/null 2>&1 || { recovery=failed; first_failure="${first_failure:-node${ROLLBACK_RUNTIME}_start}"; }
     wait_for_health || { recovery=failed; first_failure="${first_failure:-health}"; health_failed=true; }
-    rollback_pid="$(run_node20_pm2 "$ROLLBACK_DIR" pid "$PM2_APP" 2>/dev/null)"
-    sleep "$HEALTH_RETRY_INTERVAL_SECONDS"
-    stable_pid="$(run_node20_pm2 "$ROLLBACK_DIR" pid "$PM2_APP" 2>/dev/null)"
-    if ! [[ "$rollback_pid" =~ ^[1-9][0-9]*$ ]] || [[ "$stable_pid" != "$rollback_pid" ]] ||
-      [[ "$(readlink -f "/proc/$rollback_pid/exe" 2>/dev/null)" != "$NODE20_BIN" ]] ||
-      [[ "$(readlink -f "/proc/$rollback_pid/cwd" 2>/dev/null)" != "$ROLLBACK_DIR" ]]; then
+    if ! verify_node_process "$ROLLBACK_RUNTIME" "$ROLLBACK_DIR"; then
       recovery=failed
       first_failure="${first_failure:-process_identity}"
       identity=false

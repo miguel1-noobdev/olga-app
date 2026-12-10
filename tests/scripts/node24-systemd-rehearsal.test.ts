@@ -266,7 +266,7 @@ describe('disposable Node 24 systemd rehearsal', () => {
       expect(attempt.result.stderr.length).toBeLessThanOrEqual(512);
       expect(existsSync(join(attempt.appRoot, '..', 'child-log'))).toBe(false);
     });
-    it.each(['node24_delete', 'link_restore', 'node20_start', 'health', 'process_identity'])('D6 maps the exact fixed recovery label %s without exposing child output', (label) => {
+    it.each(['node24_delete', 'link_restore', 'node20_start', 'node24_start', 'health', 'process_identity'])('D6 maps the exact fixed recovery label %s without exposing child output', (label) => {
       const attempt = run('health-failure', {
         FAKE_RECOVERY_OUTPUT: `recovery_failed_check=${label}\nactivation=failed; rollback=failed\nsecret=must-not-appear mongodb://localhost /srv/private\n`,
         FAKE_CHILD_STATUS: '42',
