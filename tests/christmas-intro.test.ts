@@ -21,6 +21,15 @@ describe('Christmas campaign document', () => {
     expect(html).toContain('tel:+34634442467');
   });
 
+  it('offers the normal site alongside the existing contact actions at the end of the journey', () => {
+    const html = readCampaign('index.html');
+    const contact = html.match(/<section\b[^>]*\bid="contacto"[^>]*>.*?<\/section>/s)?.[0];
+
+    expect(contact).toContain('<a class="button" href="/?web=1">Ir a la web</a>');
+    expect(contact).toContain('<a class="button primary" href="https://wa.me/34634442467">Consultar por WhatsApp</a>');
+    expect(contact).toContain('<a class="button" href="tel:+34634442467">Llamar a Olga</a>');
+  });
+
   it('ships exactly the media it references and leaves the video unloaded until motion is enabled', () => {
     const html = readCampaign('index.html');
     const css = readCampaign('campaign.css');
