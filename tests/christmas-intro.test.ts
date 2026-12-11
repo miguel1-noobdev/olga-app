@@ -2,6 +2,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { Window } from 'happy-dom';
 import { describe, expect, it } from 'vitest';
 
 const campaignDir = resolve('public/navidad');
@@ -19,6 +20,33 @@ describe('Christmas campaign document', () => {
     expect(html).toContain('Ideas para tu cesta');
     expect(html).toContain('https://wa.me/34634442467');
     expect(html).toContain('tel:+34634442467');
+  });
+
+  it('offers the normal site alongside the existing contact actions at the end of the journey', () => {
+    const html = readCampaign('index.html');
+    const contact = html.match(/<section\b[^>]*\bid="contacto"[^>]*>.*?<\/section>/s)?.[0];
+
+    expect(contact).toContain('<a class="button" href="/?web=1">Ir a la web</a>');
+    expect(contact).toContain('<a class="button primary" href="https://wa.me/34634442467">Consultar por WhatsApp</a>');
+    expect(contact).toContain('<a class="button" href="tel:+34634442467">Llamar a Olga</a>');
+  });
+
+  it('renders the original emojis in the campaign headings and closing copy', () => {
+    const { document } = new Window();
+    const template = document.createElement('template');
+    template.innerHTML = readCampaign('index.html');
+    const campaign = template.content;
+
+    expect(campaign.querySelector('#titulo-taller')?.textContent).toBe('\u{1F33F} BOTÁNICAS ESENCIALES OB');
+    expect(campaign.querySelector('#titulo-facial')?.textContent).toBe('\u{1F338} CUIDADO FACIAL');
+    expect(campaign.querySelector('#titulo-capilar')?.textContent).toBe('\u{1F33F} CUIDADO CAPILAR');
+    expect(campaign.querySelector('#titulo-corporal')?.textContent).toBe('\u{1F33C} CUIDADO CORPORAL');
+    expect(campaign.querySelector('#titulo-jabones')?.textContent).toBe('\u{1F9FC} JABONES ARTESANALES');
+    expect(campaign.querySelector('#titulo-otros')?.textContent).toBe('\u{1F49A} OTROS CUIDADOS');
+    expect(campaign.querySelector('#titulo-cierre')?.textContent).toBe('\u2728 LO MÁS IMPORTANTE: CADA PERSONA ES DIFERENTE.');
+    expect(Array.from(campaign.querySelectorAll('#cierre p'), (p) => p.textContent)).toContain(
+      '\u{1F33F} Cosmética artesanal, elaborada con dedicación, ingredientes botánicos y mucho cariño.',
+    );
   });
 
   it('ships exactly the media it references and leaves the video unloaded until motion is enabled', () => {
